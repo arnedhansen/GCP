@@ -1,6 +1,5 @@
 %% Cutting of GCP EEG data for the GCP study
-% Finds .cnt files that are still in the subject folder.
-% Subjects that already have cut EEG files are left unchanged.
+% Finds .cnt files and cuts data
 
 %% EEGlab
 clear
@@ -14,17 +13,31 @@ cd(p)
 clc
 
 %% Define path, cut data and convert asc to mat files.
-dRaw = dir(paths.raw_occ);
-rawSubjects = sort({dRaw([dRaw.isdir] & ~ismember({dRaw.name}, {'.', '..'})).name});
-clc; disp('Loaded subjects:'); disp(str2double(string(rawSubjects)));
 d = dir(fullfile(paths.raw_occ, '*', '*.cnt'));
 d = d(~[d.isdir]);
 nFiles = size(d, 1);
+workSubjects = {};
+for f = 1 : nFiles
+    id = strsplit(d(f).name, '_');
+    subjectID = id{1};
+    subjectDir = d(f).folder;
+    needsCut = ~subject_already_cut(subjectDir, subjectID);
+    hasAsc = ~isempty(dir(fullfile(subjectDir, '*.asc')));
+    hasEdf = ~isempty(dir(fullfile(subjectDir, '*.edf')));
+    if needsCut || hasAsc || hasEdf
+        workSubjects{end + 1} = subjectID; %#ok<SAGROW>
+    end
+end
+workSubjects = unique(workSubjects, 'stable');
+clc; disp('Loaded subjects:'); disp(str2double(string(workSubjects)));
 ids = {};
 for f = 1 : nFiles
     filePath = fullfile(d(f).folder, d(f).name);
     id = strsplit(d(f).name, '_');
     subjectID = id{1};
+    if ~ismember(subjectID, workSubjects)
+        continue
+    end
     clc
     fprintf('[CUTTING] Subject GCP%s (%d/%d)\n', subjectID, f, nFiles)
     if subject_already_cut(d(f).folder, subjectID)

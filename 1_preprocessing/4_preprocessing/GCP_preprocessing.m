@@ -20,268 +20,358 @@ et_channels = {'L-GAZE-X' 'L-GAZE-Y' 'L-AREA' 'R-GAZE-X' 'R-GAZE-Y' 'R-AREA'};
 eeg_channels = {'all' '-B*' '-HEOGR' '-HEOGL' '-VEOGU' '-VEOGL' ...
     '-L-GAZE-X' '-L-GAZE-Y' '-L-AREA' '-R-GAZE-X' '-R-GAZE-Y' '-R-AREA'};
 
+%% Prep log (disk). Survives clc and explains subjects that never reach features.
+if ~isfolder(paths.logs)
+    mkdir(paths.logs);
+end
+runStamp = datestr(now, 'yyyymmdd_HHMMSS');
+prepLogPath = fullfile(paths.logs, sprintf('GCP_preprocessing_%s.txt', runStamp));
+prepLogLatest = fullfile(paths.logs, 'GCP_preprocessing_latest.txt');
+prepLogFid = fopen(prepLogPath, 'w');
+if prepLogFid < 0
+    error('GCP_preprocessing:LogOpen', 'Could not open prep log %s.', prepLogPath);
+end
+prepLogCleanup = onCleanup(@() finish_prep_log(prepLogFid, prepLogPath, prepLogLatest)); %#ok<NASGU>
+prep_log(prepLogFid, '==== GCP preprocessing run %s  mode=%s  nSubjects=%d ====', ...
+    runStamp, runMode, numel(subjects));
+prep_log(prepLogFid, 'Log file: %s', prepLogPath);
+
 %% Read data, segment and convert to FieldTrip data structure
 for subj = 1:length(subjects)
     clearvars -except subjects subj mergedPath paths runMode ...
-        baseline_window analysis_full epoch_window et_channels eeg_channels
-    clc; fprintf('[PREP] Subject %s (%d/%d)\n', subjects{subj}, subj, length(subjects));
-    datapath = fullfile(mergedPath, subjects{subj});
+        baseline_window analysis_full epoch_window et_channels eeg_channels ...
+        prepLogFid prepLogPath prepLogLatest runStamp prepLogCleanup
+    clc;
+    sid = subjects{subj};
+    notes = {};
+    prep_log(prepLogFid, '---- Subject %s (%d/%d) start ----', sid, subj, length(subjects));
+    datapath = fullfile(mergedPath, sid);
     cd(datapath)
 
-    eegFile = fullfile(paths.features, subjects{subj}, 'eeg', 'dataEEG.mat');
+    eegFile = fullfile(paths.features, sid, 'eeg', 'dataEEG.mat');
     processThis = strcmp(runMode, 'all') || isempty(dir(eegFile));
     if ~processThis
-        etFile = fullfile(paths.features, subjects{subj}, 'gaze', 'dataET.mat');
-        fprintf('[PREP] Subject %s already has dataEEG.mat. Skipping...\n', subjects{subj});
+        etFile = fullfile(paths.features, sid, 'gaze', 'dataET.mat');
+        prep_log(prepLogFid, '[PREP] Subject %s already has dataEEG.mat. Skipping.', sid);
         if isfile(etFile)
             nBlocksKept = count_saved_blocks(etFile);
-            fprintf('[PREP] Subject %s: %d block(s) in the saved gaze file.\n', ...
-                subjects{subj}, nBlocksKept);
-            report_block_exclusion(subjects{subj}, nBlocksKept);
+            prep_log(prepLogFid, '[PREP] Subject %s: %d block(s) in the saved gaze file.', ...
+                sid, nBlocksKept);
+            report_block_exclusion(sid, nBlocksKept, prepLogFid, paths);
         end
+        prep_log(prepLogFid, 'OUTCOME Subject %s: SKIPPED (features already present).', sid);
         continue
     end
 
-    %% Read blocks
-    alleeg = cell(1, 4);
-    for block = 1:4
-        try
-            load(sprintf('%s_EEG_ET_GCP_block%d_merged.mat', subjects{subj}, block))
-            alleeg{block} = EEG;
-            clear EEG
-            fprintf('[PREP] Subject %s (%d/%d): Block %d loaded\n', subjects{subj}, subj, length(subjects), block)
-        catch ME
-            ME.message
-            fprintf('[PREP] ERROR loading Block %d!\n', block)
+    try
+        %% Read blocks
+        alleeg = cell(1, 4);
+        nBlocksLoaded = 0;
+        for block = 1:4
+            try
+                load(sprintf('%s_EEG_ET_GCP_block%d_merged.mat', sid, block))
+                alleeg{block} = EEG;
+                clear EEG
+                nBlocksLoaded = nBlocksLoaded + 1;
+                prep_log(prepLogFid, '[PREP] Subject %s (%d/%d): Block %d loaded', ...
+                    sid, subj, length(subjects), block);
+            catch ME
+                notes{end+1} = sprintf('block%d load failed: %s', block, ME.message); %#ok<AGROW>
+                prep_log(prepLogFid, '[PREP] ERROR loading Block %d: %s', block, ME.message);
+            end
         end
-    end
-
-    %% Segment data into epochs -2s before and 3.5s after stim onset and
-    %  convert to FieldTrip data structure
-    % 51 = PRESENTATION_C25_TASK    (Trigger for presentation of 25% contrast concentric dynamic inward grating WITH button press response)
-    % 52 = PRESENTATION_C50_TASK    (Trigger for presentation of 50% contrast concentric dynamic inward grating WITH button press response)
-    % 53 = PRESENTATION_C75_TASK    (Trigger for presentation of 75% contrast concentric dynamic inward grating WITH button press response)
-    % 54 = PRESENTATION_C100_TASK   (Trigger for presentation of 100% contrast concentric dynamic inward grating WITH button press response)
-    % 61 = PRESENTATION_C25_NOTASK  (Trigger for presentation of 25% contrast concentric dynamic inward grating WITHOUT button press response)
-    % 62 = PRESENTATION_C50_NOTASK  (Trigger for presentation of 50% contrast concentric dynamic inward grating WITHOUT button press response)
-    % 63 = PRESENTATION_C75_NOTASK  (Trigger for presentation of 75% contrast concentric dynamic inward grating WITHOUT button press response)
-    % 64 = PRESENTATION_C100_NOTASK (Trigger for presentation of 100% contrast concentric dynamic inward grating WITHOUT button press response)
-    data_c25 = cell(1, 4);
-    data_c50 = cell(1, 4);
-    data_c75 = cell(1, 4);
-    data_c100 = cell(1, 4);
-    dataEEG_c25 = cell(1, 4);
-    dataEEG_c50 = cell(1, 4);
-    dataEEG_c75 = cell(1, 4);
-    dataEEG_c100 = cell(1, 4);
-    dataET_c25 = cell(1, 4);
-    dataET_c50 = cell(1, 4);
-    dataET_c75 = cell(1, 4);
-    dataET_c100 = cell(1, 4);
-    eeglab_c25 = cell(1, 4);
-    eeglab_c50 = cell(1, 4);
-    eeglab_c75 = cell(1, 4);
-    eeglab_c100 = cell(1, 4);
-
-    for block = 1:4
-        if isempty(alleeg{block}), continue; end
-        try
-            EEG_c25 = pop_epoch(alleeg{block}, {'61'}, epoch_window);
-            data_c25{block} = eeglab2fieldtrip(EEG_c25, 'raw');
-
-            EEG_c50 = pop_epoch(alleeg{block}, {'62'}, epoch_window);
-            data_c50{block} = eeglab2fieldtrip(EEG_c50, 'raw');
-
-            EEG_c75 = pop_epoch(alleeg{block}, {'63'}, epoch_window);
-            data_c75{block} = eeglab2fieldtrip(EEG_c75, 'raw');
-
-            EEG_c100 = pop_epoch(alleeg{block}, {'64'}, epoch_window);
-            data_c100{block} = eeglab2fieldtrip(EEG_c100, 'raw');
-        catch ME
-            ME.message
-            fprintf('[PREP] ERROR segmenting Block %d!\n', block)
-            data_c25{block} = []; data_c50{block} = [];
-            data_c75{block} = []; data_c100{block} = [];
+        if nBlocksLoaded == 0
+            reason = 'No merged task blocks could be loaded.';
+            prep_log(prepLogFid, 'OUTCOME Subject %s: NOT SAVED. %s', sid, reason);
+            gcp_inclusion_table('prep', paths, sid, false, reason);
             continue
         end
 
-        [data_c25{block}, data_c50{block}, data_c75{block}, data_c100{block}, ...
-            keep25, keep50, keep75, keep100] = apply_fixation_mask_block( ...
-            data_c25{block}, data_c50{block}, data_c75{block}, data_c100{block}, ...
-            paths.raw_occ, subjects{subj}, block);
+        %% Segment data into epochs -2s before and 3.5s after stim onset and
+        %  convert to FieldTrip data structure
+        % 51 = PRESENTATION_C25_TASK    (Trigger for presentation of 25% contrast concentric dynamic inward grating WITH button press response)
+        % 52 = PRESENTATION_C50_TASK    (Trigger for presentation of 50% contrast concentric dynamic inward grating WITH button press response)
+        % 53 = PRESENTATION_C75_TASK    (Trigger for presentation of 75% contrast concentric dynamic inward grating WITH button press response)
+        % 54 = PRESENTATION_C100_TASK   (Trigger for presentation of 100% contrast concentric dynamic inward grating WITH button press response)
+        % 61 = PRESENTATION_C25_NOTASK  (Trigger for presentation of 25% contrast concentric dynamic inward grating WITHOUT button press response)
+        % 62 = PRESENTATION_C50_NOTASK  (Trigger for presentation of 50% contrast concentric dynamic inward grating WITHOUT button press response)
+        % 63 = PRESENTATION_C75_NOTASK  (Trigger for presentation of 75% contrast concentric dynamic inward grating WITHOUT button press response)
+        % 64 = PRESENTATION_C100_NOTASK (Trigger for presentation of 100% contrast concentric dynamic inward grating WITHOUT button press response)
+        data_c25 = cell(1, 4);
+        data_c50 = cell(1, 4);
+        data_c75 = cell(1, 4);
+        data_c100 = cell(1, 4);
+        dataEEG_c25 = cell(1, 4);
+        dataEEG_c50 = cell(1, 4);
+        dataEEG_c75 = cell(1, 4);
+        dataEEG_c100 = cell(1, 4);
+        dataET_c25 = cell(1, 4);
+        dataET_c50 = cell(1, 4);
+        dataET_c75 = cell(1, 4);
+        dataET_c100 = cell(1, 4);
+        eeglab_c25 = cell(1, 4);
+        eeglab_c50 = cell(1, 4);
+        eeglab_c75 = cell(1, 4);
+        eeglab_c100 = cell(1, 4);
+        blockDiscarded90 = false(1, 4);
 
-        EEG_c25 = select_eeglab_trials(EEG_c25, keep25);
-        EEG_c50 = select_eeglab_trials(EEG_c50, keep50);
-        EEG_c75 = select_eeglab_trials(EEG_c75, keep75);
-        EEG_c100 = select_eeglab_trials(EEG_c100, keep100);
+        for block = 1:4
+            if isempty(alleeg{block}), continue; end
+            try
+                EEG_c25 = pop_epoch(alleeg{block}, {'61'}, epoch_window);
+                data_c25{block} = eeglab2fieldtrip(EEG_c25, 'raw');
 
-        cfg_et = [];
-        cfg_et.channel = et_channels;
-        cfg_eeg = [];
-        cfg_eeg.channel = eeg_channels;
-        cfg_ref = [];
-        cfg_ref.reref = 'yes';
-        cfg_ref.refchannel = 'all';
+                EEG_c50 = pop_epoch(alleeg{block}, {'62'}, epoch_window);
+                data_c50{block} = eeglab2fieldtrip(EEG_c50, 'raw');
 
-        dataET_b = {[], [], [], []};
-        dataEEG_b = {[], [], [], []};
-        EEG_b = {EEG_c25, EEG_c50, EEG_c75, EEG_c100};
-        data_b = {data_c25{block}, data_c50{block}, data_c75{block}, data_c100{block}};
-        for ci = 1:4
-            if isempty(data_b{ci}), continue; end
-            dataET_b{ci} = ft_selectdata(cfg_et, data_b{ci});
-            if isfield(dataET_b{ci}, 'elec')
-                dataET_b{ci} = rmfield(dataET_b{ci}, 'elec');
+                EEG_c75 = pop_epoch(alleeg{block}, {'63'}, epoch_window);
+                data_c75{block} = eeglab2fieldtrip(EEG_c75, 'raw');
+
+                EEG_c100 = pop_epoch(alleeg{block}, {'64'}, epoch_window);
+                data_c100{block} = eeglab2fieldtrip(EEG_c100, 'raw');
+            catch ME
+                notes{end+1} = sprintf('block%d segment failed: %s', block, ME.message); %#ok<AGROW>
+                prep_log(prepLogFid, '[PREP] ERROR segmenting Block %d: %s', block, ME.message);
+                data_c25{block} = []; data_c50{block} = [];
+                data_c75{block} = []; data_c100{block} = [];
+                continue
             end
-            dataEEG_b{ci} = ft_selectdata(cfg_eeg, data_b{ci});
-            dataEEG_b{ci} = ft_preprocessing(cfg_ref, dataEEG_b{ci});
+
+            [data_c25{block}, data_c50{block}, data_c75{block}, data_c100{block}, ...
+                keep25, keep50, keep75, keep100] = apply_fixation_mask_block( ...
+                data_c25{block}, data_c50{block}, data_c75{block}, data_c100{block}, ...
+                paths.raw_occ, sid, block, prepLogFid);
+
+            EEG_c25 = select_eeglab_trials(EEG_c25, keep25);
+            EEG_c50 = select_eeglab_trials(EEG_c50, keep50);
+            EEG_c75 = select_eeglab_trials(EEG_c75, keep75);
+            EEG_c100 = select_eeglab_trials(EEG_c100, keep100);
+
+            cfg_et = [];
+            cfg_et.channel = et_channels;
+            cfg_eeg = [];
+            cfg_eeg.channel = eeg_channels;
+            cfg_ref = [];
+            cfg_ref.reref = 'yes';
+            cfg_ref.refchannel = 'all';
+
+            dataET_b = {[], [], [], []};
+            dataEEG_b = {[], [], [], []};
+            EEG_b = {EEG_c25, EEG_c50, EEG_c75, EEG_c100};
+            data_b = {data_c25{block}, data_c50{block}, data_c75{block}, data_c100{block}};
+            for ci = 1:4
+                if isempty(data_b{ci}), continue; end
+                dataET_b{ci} = ft_selectdata(cfg_et, data_b{ci});
+                if isfield(dataET_b{ci}, 'elec')
+                    dataET_b{ci} = rmfield(dataET_b{ci}, 'elec');
+                end
+                dataEEG_b{ci} = ft_selectdata(cfg_eeg, data_b{ci});
+                dataEEG_b{ci} = ft_preprocessing(cfg_ref, dataEEG_b{ci});
+            end
+
+            n_initial = n_ft_trials(dataEEG_b{1}) + n_ft_trials(dataEEG_b{2}) + ...
+                n_ft_trials(dataEEG_b{3}) + n_ft_trials(dataEEG_b{4}); %#ok<NASGU>
+            % +/-90 uV rejection disabled
+            % [dataEEG_b, keep90, discarded90] = reject_90uv_block( ...
+            %     dataEEG_b, n_initial, sid, block, prepLogFid);
+            % blockDiscarded90(block) = discarded90;
+            % if discarded90
+            %     notes{end+1} = sprintf('block%d discarded (<50%% after +/-90 uV)', block); %#ok<AGROW>
+            % end
+            % for ci = 1:4
+            %     dataET_b{ci} = select_ft_trials(dataET_b{ci}, keep90{ci});
+            %     EEG_b{ci} = select_eeglab_trials(EEG_b{ci}, keep90{ci});
+            % end
+            blockDiscarded90(block) = false;
+
+            dataEEG_c25{block} = dataEEG_b{1};
+            dataEEG_c50{block} = dataEEG_b{2};
+            dataEEG_c75{block} = dataEEG_b{3};
+            dataEEG_c100{block} = dataEEG_b{4};
+            dataET_c25{block} = dataET_b{1};
+            dataET_c50{block} = dataET_b{2};
+            dataET_c75{block} = dataET_b{3};
+            dataET_c100{block} = dataET_b{4};
+            eeglab_c25{block} = EEG_b{1};
+            eeglab_c50{block} = EEG_b{2};
+            eeglab_c75{block} = EEG_b{3};
+            eeglab_c100{block} = EEG_b{4};
         end
 
-        n_initial = n_ft_trials(dataEEG_b{1}) + n_ft_trials(dataEEG_b{2}) + ...
-            n_ft_trials(dataEEG_b{3}) + n_ft_trials(dataEEG_b{4});
-        [dataEEG_b, keep90] = reject_90uv_block(dataEEG_b, n_initial, subjects{subj}, block);
-        for ci = 1:4
-            dataET_b{ci} = select_ft_trials(dataET_b{ci}, keep90{ci});
-            EEG_b{ci} = select_eeglab_trials(EEG_b{ci}, keep90{ci});
+        nBlocksKept = 0;
+        for block = 1:4
+            nLeft = n_ft_trials(dataEEG_c25{block}) + n_ft_trials(dataEEG_c50{block}) + ...
+                n_ft_trials(dataEEG_c75{block}) + n_ft_trials(dataEEG_c100{block});
+            if nLeft > 0
+                nBlocksKept = nBlocksKept + 1;
+            end
         end
+        nTrialsByCond = [ ...
+            sum(cellfun(@n_ft_trials, dataEEG_c25)), ...
+            sum(cellfun(@n_ft_trials, dataEEG_c50)), ...
+            sum(cellfun(@n_ft_trials, dataEEG_c75)), ...
+            sum(cellfun(@n_ft_trials, dataEEG_c100))];
+        prep_log(prepLogFid, ...
+            '[PREP] Subject %s: blocks kept %d/4; trials by condition c25=%d c50=%d c75=%d c100=%d.', ...
+            sid, nBlocksKept, nTrialsByCond(1), nTrialsByCond(2), nTrialsByCond(3), nTrialsByCond(4));
+        report_block_exclusion(sid, nBlocksKept, prepLogFid, paths);
 
-        dataEEG_c25{block} = dataEEG_b{1};
-        dataEEG_c50{block} = dataEEG_b{2};
-        dataEEG_c75{block} = dataEEG_b{3};
-        dataEEG_c100{block} = dataEEG_b{4};
-        dataET_c25{block} = dataET_b{1};
-        dataET_c50{block} = dataET_b{2};
-        dataET_c75{block} = dataET_b{3};
-        dataET_c100{block} = dataET_b{4};
-        eeglab_c25{block} = EEG_b{1};
-        eeglab_c50{block} = EEG_b{2};
-        eeglab_c75{block} = EEG_b{3};
-        eeglab_c100{block} = EEG_b{4};
-    end
+        %% Remove empty blocks
+        dataEEG_c25 = dataEEG_c25(~cellfun('isempty', dataEEG_c25));
+        dataEEG_c50 = dataEEG_c50(~cellfun('isempty', dataEEG_c50));
+        dataEEG_c75 = dataEEG_c75(~cellfun('isempty', dataEEG_c75));
+        dataEEG_c100 = dataEEG_c100(~cellfun('isempty', dataEEG_c100));
+        dataET_c25 = dataET_c25(~cellfun('isempty', dataET_c25));
+        dataET_c50 = dataET_c50(~cellfun('isempty', dataET_c50));
+        dataET_c75 = dataET_c75(~cellfun('isempty', dataET_c75));
+        dataET_c100 = dataET_c100(~cellfun('isempty', dataET_c100));
+        eeglab_c25 = eeglab_c25(~cellfun('isempty', eeglab_c25));
+        eeglab_c50 = eeglab_c50(~cellfun('isempty', eeglab_c50));
+        eeglab_c75 = eeglab_c75(~cellfun('isempty', eeglab_c75));
+        eeglab_c100 = eeglab_c100(~cellfun('isempty', eeglab_c100));
 
-    nBlocksKept = 0;
-    for block = 1:4
-        nLeft = n_ft_trials(dataEEG_c25{block}) + n_ft_trials(dataEEG_c50{block}) + ...
-            n_ft_trials(dataEEG_c75{block}) + n_ft_trials(dataEEG_c100{block});
-        if nLeft > 0
-            nBlocksKept = nBlocksKept + 1;
+        emptyCond = [isempty(dataEEG_c25), isempty(dataEEG_c50), ...
+            isempty(dataEEG_c75), isempty(dataEEG_c100)];
+        if any(emptyCond)
+            condNames = {'c25', 'c50', 'c75', 'c100'};
+            emptyNames = strjoin(condNames(emptyCond), ', ');
+            reason = sprintf(['At least one condition has no epochs after fixation ' ...
+                'masking (%s empty; trials c25=%d c50=%d c75=%d c100=%d; blocks kept %d/4).'], ...
+                emptyNames, nTrialsByCond(1), nTrialsByCond(2), nTrialsByCond(3), ...
+                nTrialsByCond(4), nBlocksKept);
+            % if any(blockDiscarded90)
+            %     reason = sprintf('%s Discarded blocks for <50%% +/-90 uV: %s.', ...
+            %         reason, mat2str(find(blockDiscarded90)));
+            % end
+            if ~isempty(notes)
+                reason = sprintf('%s Notes: %s.', reason, strjoin(notes, '; '));
+            end
+            prep_log(prepLogFid, '[PREP] Subject %s: %s Skipping EEG/ET save.', sid, reason);
+            prep_log(prepLogFid, 'OUTCOME Subject %s: NOT SAVED. %s', sid, reason);
+            gcp_inclusion_table('prep', paths, sid, false, reason);
+        else
+            %% Equalize labels
+            dataEEG_c25 = update_labels(dataEEG_c25);
+            dataEEG_c50 = update_labels(dataEEG_c50);
+            dataEEG_c75 = update_labels(dataEEG_c75);
+            dataEEG_c100 = update_labels(dataEEG_c100);
+            dataET_c25 = update_labels(dataET_c25);
+            dataET_c50 = update_labels(dataET_c50);
+            dataET_c75 = update_labels(dataET_c75);
+            dataET_c100 = update_labels(dataET_c100);
+
+            %% Add trialinfo
+            dataEEG_c25 = set_trialinfo_cells(dataEEG_c25, 61, 'c25');
+            dataEEG_c50 = set_trialinfo_cells(dataEEG_c50, 62, 'c50');
+            dataEEG_c75 = set_trialinfo_cells(dataEEG_c75, 63, 'c75');
+            dataEEG_c100 = set_trialinfo_cells(dataEEG_c100, 64, 'c100');
+            dataET_c25 = set_trialinfo_cells(dataET_c25, 61, 'c25');
+            dataET_c50 = set_trialinfo_cells(dataET_c50, 62, 'c50');
+            dataET_c75 = set_trialinfo_cells(dataET_c75, 63, 'c75');
+            dataET_c100 = set_trialinfo_cells(dataET_c100, 64, 'c100');
+
+            %% Append data for conditions
+            cfg = [];
+            cfg.keepsampleinfo = 'yes';
+            dataEEG_c25 = ft_appenddata(cfg, dataEEG_c25{:});
+            dataEEG_c50 = ft_appenddata(cfg, dataEEG_c50{:});
+            dataEEG_c75 = ft_appenddata(cfg, dataEEG_c75{:});
+            dataEEG_c100 = ft_appenddata(cfg, dataEEG_c100{:});
+            dataET_c25 = ft_appenddata(cfg, dataET_c25{:});
+            dataET_c50 = ft_appenddata(cfg, dataET_c50{:});
+            dataET_c75 = ft_appenddata(cfg, dataET_c75{:});
+            dataET_c100 = ft_appenddata(cfg, dataET_c100{:});
+
+            %% Save EEG / ET
+            savepath = fullfile(paths.features, sid, 'eeg');
+            mkdir(savepath)
+            cd(savepath)
+            save dataEEG dataEEG_c25 dataEEG_c50 dataEEG_c75 dataEEG_c100
+            savepathET = fullfile(paths.features, sid, 'gaze');
+            mkdir(savepathET)
+            cd(savepathET)
+            save dataET dataET_c25 dataET_c50 dataET_c75 dataET_c100
+
+            %% EyeLink event rates from remaining (fixation-filtered) epochs
+            ev = eyelink_event_rates_from_eeglab( ...
+                eeglab_c25, eeglab_c50, eeglab_c75, eeglab_c100, analysis_full, baseline_window);
+
+            c25_blinks = ev.blinks(1); c50_blinks = ev.blinks(2);
+            c75_blinks = ev.blinks(3); c100_blinks = ev.blinks(4);
+            c25_fixations = ev.fixations(1); c50_fixations = ev.fixations(2);
+            c75_fixations = ev.fixations(3); c100_fixations = ev.fixations(4);
+            c25_saccades = ev.saccades(1); c50_saccades = ev.saccades(2);
+            c75_saccades = ev.saccades(3); c100_saccades = ev.saccades(4);
+
+            c25_bl_blinks = ev.bl_blinks(1); c50_bl_blinks = ev.bl_blinks(2);
+            c75_bl_blinks = ev.bl_blinks(3); c100_bl_blinks = ev.bl_blinks(4);
+            c25_bl_fixations = ev.bl_fixations(1); c50_bl_fixations = ev.bl_fixations(2);
+            c75_bl_fixations = ev.bl_fixations(3); c100_bl_fixations = ev.bl_fixations(4);
+            c25_bl_saccades = ev.bl_saccades(1); c50_bl_saccades = ev.bl_saccades(2);
+            c75_bl_saccades = ev.bl_saccades(3); c100_bl_saccades = ev.bl_saccades(4);
+
+            c25_pct_blinks = compute_pct_baseline(c25_blinks, c25_bl_blinks);
+            c50_pct_blinks = compute_pct_baseline(c50_blinks, c50_bl_blinks);
+            c75_pct_blinks = compute_pct_baseline(c75_blinks, c75_bl_blinks);
+            c100_pct_blinks = compute_pct_baseline(c100_blinks, c100_bl_blinks);
+
+            c25_pct_fixations = compute_pct_baseline(c25_fixations, c25_bl_fixations);
+            c50_pct_fixations = compute_pct_baseline(c50_fixations, c50_bl_fixations);
+            c75_pct_fixations = compute_pct_baseline(c75_fixations, c75_bl_fixations);
+            c100_pct_fixations = compute_pct_baseline(c100_fixations, c100_bl_fixations);
+
+            c25_pct_saccades = compute_pct_baseline(c25_saccades, c25_bl_saccades);
+            c50_pct_saccades = compute_pct_baseline(c50_saccades, c50_bl_saccades);
+            c75_pct_saccades = compute_pct_baseline(c75_saccades, c75_bl_saccades);
+            c100_pct_saccades = compute_pct_baseline(c100_saccades, c100_bl_saccades);
+
+            save(fullfile(savepathET, 'gaze_metrics'), ...
+                'c25_blinks', 'c50_blinks', 'c75_blinks', 'c100_blinks', ...
+                'c25_fixations', 'c50_fixations', 'c75_fixations', 'c100_fixations', ...
+                'c25_saccades', 'c50_saccades', 'c75_saccades', 'c100_saccades', ...
+                'c25_bl_blinks', 'c50_bl_blinks', 'c75_bl_blinks', 'c100_bl_blinks', ...
+                'c25_bl_fixations', 'c50_bl_fixations', 'c75_bl_fixations', 'c100_bl_fixations', ...
+                'c25_bl_saccades', 'c50_bl_saccades', 'c75_bl_saccades', 'c100_bl_saccades', ...
+                'c25_pct_blinks', 'c50_pct_blinks', 'c75_pct_blinks', 'c100_pct_blinks', ...
+                'c25_pct_fixations', 'c50_pct_fixations', 'c75_pct_fixations', 'c100_pct_fixations', ...
+                'c25_pct_saccades', 'c50_pct_saccades', 'c75_pct_saccades', 'c100_pct_saccades', ...
+                'analysis_full', 'baseline_window');
+
+            if nBlocksKept < 2
+                reason = gcp_inclusion_table('reason');
+                prep_log(prepLogFid, ...
+                    'OUTCOME Subject %s: SAVED but flagged. %s Blocks kept %d/4; trials c25=%d c50=%d c75=%d c100=%d.', ...
+                    sid, reason, nBlocksKept, nTrialsByCond(1), nTrialsByCond(2), ...
+                    nTrialsByCond(3), nTrialsByCond(4));
+            else
+                prep_log(prepLogFid, ...
+                    'OUTCOME Subject %s: SAVED. Blocks kept %d/4; trials c25=%d c50=%d c75=%d c100=%d.', ...
+                    sid, nBlocksKept, nTrialsByCond(1), nTrialsByCond(2), ...
+                    nTrialsByCond(3), nTrialsByCond(4));
+                gcp_inclusion_table('prep', paths, sid, true, "");
+            end
         end
-    end
-    report_block_exclusion(subjects{subj}, nBlocksKept);
-
-    %% Remove empty blocks
-    dataEEG_c25 = dataEEG_c25(~cellfun('isempty', dataEEG_c25));
-    dataEEG_c50 = dataEEG_c50(~cellfun('isempty', dataEEG_c50));
-    dataEEG_c75 = dataEEG_c75(~cellfun('isempty', dataEEG_c75));
-    dataEEG_c100 = dataEEG_c100(~cellfun('isempty', dataEEG_c100));
-    dataET_c25 = dataET_c25(~cellfun('isempty', dataET_c25));
-    dataET_c50 = dataET_c50(~cellfun('isempty', dataET_c50));
-    dataET_c75 = dataET_c75(~cellfun('isempty', dataET_c75));
-    dataET_c100 = dataET_c100(~cellfun('isempty', dataET_c100));
-    eeglab_c25 = eeglab_c25(~cellfun('isempty', eeglab_c25));
-    eeglab_c50 = eeglab_c50(~cellfun('isempty', eeglab_c50));
-    eeglab_c75 = eeglab_c75(~cellfun('isempty', eeglab_c75));
-    eeglab_c100 = eeglab_c100(~cellfun('isempty', eeglab_c100));
-
-    if isempty(dataEEG_c25) || isempty(dataEEG_c50) || isempty(dataEEG_c75) || isempty(dataEEG_c100)
-        fprintf(['[PREP] Subject %s: at least one condition has no epochs ' ...
-            'after fixation / 90 uV rejection. Skipping EEG/ET save.\n'], subjects{subj});
-    else
-        %% Equalize labels
-        dataEEG_c25 = update_labels(dataEEG_c25);
-        dataEEG_c50 = update_labels(dataEEG_c50);
-        dataEEG_c75 = update_labels(dataEEG_c75);
-        dataEEG_c100 = update_labels(dataEEG_c100);
-        dataET_c25 = update_labels(dataET_c25);
-        dataET_c50 = update_labels(dataET_c50);
-        dataET_c75 = update_labels(dataET_c75);
-        dataET_c100 = update_labels(dataET_c100);
-
-        %% Add trialinfo
-        dataEEG_c25 = set_trialinfo_cells(dataEEG_c25, 61, 'c25');
-        dataEEG_c50 = set_trialinfo_cells(dataEEG_c50, 62, 'c50');
-        dataEEG_c75 = set_trialinfo_cells(dataEEG_c75, 63, 'c75');
-        dataEEG_c100 = set_trialinfo_cells(dataEEG_c100, 64, 'c100');
-        dataET_c25 = set_trialinfo_cells(dataET_c25, 61, 'c25');
-        dataET_c50 = set_trialinfo_cells(dataET_c50, 62, 'c50');
-        dataET_c75 = set_trialinfo_cells(dataET_c75, 63, 'c75');
-        dataET_c100 = set_trialinfo_cells(dataET_c100, 64, 'c100');
-
-        %% Append data for conditions
-        cfg = [];
-        cfg.keepsampleinfo = 'yes';
-        dataEEG_c25 = ft_appenddata(cfg, dataEEG_c25{:});
-        dataEEG_c50 = ft_appenddata(cfg, dataEEG_c50{:});
-        dataEEG_c75 = ft_appenddata(cfg, dataEEG_c75{:});
-        dataEEG_c100 = ft_appenddata(cfg, dataEEG_c100{:});
-        dataET_c25 = ft_appenddata(cfg, dataET_c25{:});
-        dataET_c50 = ft_appenddata(cfg, dataET_c50{:});
-        dataET_c75 = ft_appenddata(cfg, dataET_c75{:});
-        dataET_c100 = ft_appenddata(cfg, dataET_c100{:});
-
-        %% Save EEG / ET
-        savepath = fullfile(paths.features, subjects{subj}, 'eeg');
-        mkdir(savepath)
-        cd(savepath)
-        save dataEEG dataEEG_c25 dataEEG_c50 dataEEG_c75 dataEEG_c100
-        savepathET = fullfile(paths.features, subjects{subj}, 'gaze');
-        mkdir(savepathET)
-        cd(savepathET)
-        save dataET dataET_c25 dataET_c50 dataET_c75 dataET_c100
-
-        %% EyeLink event rates from remaining (fixation- and 90 uV-filtered) epochs
-        ev = eyelink_event_rates_from_eeglab( ...
-            eeglab_c25, eeglab_c50, eeglab_c75, eeglab_c100, analysis_full, baseline_window);
-
-        c25_blinks = ev.blinks(1); c50_blinks = ev.blinks(2);
-        c75_blinks = ev.blinks(3); c100_blinks = ev.blinks(4);
-        c25_fixations = ev.fixations(1); c50_fixations = ev.fixations(2);
-        c75_fixations = ev.fixations(3); c100_fixations = ev.fixations(4);
-        c25_saccades = ev.saccades(1); c50_saccades = ev.saccades(2);
-        c75_saccades = ev.saccades(3); c100_saccades = ev.saccades(4);
-
-        c25_bl_blinks = ev.bl_blinks(1); c50_bl_blinks = ev.bl_blinks(2);
-        c75_bl_blinks = ev.bl_blinks(3); c100_bl_blinks = ev.bl_blinks(4);
-        c25_bl_fixations = ev.bl_fixations(1); c50_bl_fixations = ev.bl_fixations(2);
-        c75_bl_fixations = ev.bl_fixations(3); c100_bl_fixations = ev.bl_fixations(4);
-        c25_bl_saccades = ev.bl_saccades(1); c50_bl_saccades = ev.bl_saccades(2);
-        c75_bl_saccades = ev.bl_saccades(3); c100_bl_saccades = ev.bl_saccades(4);
-
-        c25_pct_blinks = compute_pct_baseline(c25_blinks, c25_bl_blinks);
-        c50_pct_blinks = compute_pct_baseline(c50_blinks, c50_bl_blinks);
-        c75_pct_blinks = compute_pct_baseline(c75_blinks, c75_bl_blinks);
-        c100_pct_blinks = compute_pct_baseline(c100_blinks, c100_bl_blinks);
-
-        c25_pct_fixations = compute_pct_baseline(c25_fixations, c25_bl_fixations);
-        c50_pct_fixations = compute_pct_baseline(c50_fixations, c50_bl_fixations);
-        c75_pct_fixations = compute_pct_baseline(c75_fixations, c75_bl_fixations);
-        c100_pct_fixations = compute_pct_baseline(c100_fixations, c100_bl_fixations);
-
-        c25_pct_saccades = compute_pct_baseline(c25_saccades, c25_bl_saccades);
-        c50_pct_saccades = compute_pct_baseline(c50_saccades, c50_bl_saccades);
-        c75_pct_saccades = compute_pct_baseline(c75_saccades, c75_bl_saccades);
-        c100_pct_saccades = compute_pct_baseline(c100_saccades, c100_bl_saccades);
-
-        save(fullfile(savepathET, 'gaze_metrics'), ...
-            'c25_blinks', 'c50_blinks', 'c75_blinks', 'c100_blinks', ...
-            'c25_fixations', 'c50_fixations', 'c75_fixations', 'c100_fixations', ...
-            'c25_saccades', 'c50_saccades', 'c75_saccades', 'c100_saccades', ...
-            'c25_bl_blinks', 'c50_bl_blinks', 'c75_bl_blinks', 'c100_bl_blinks', ...
-            'c25_bl_fixations', 'c50_bl_fixations', 'c75_bl_fixations', 'c100_bl_fixations', ...
-            'c25_bl_saccades', 'c50_bl_saccades', 'c75_bl_saccades', 'c100_bl_saccades', ...
-            'c25_pct_blinks', 'c50_pct_blinks', 'c75_pct_blinks', 'c100_pct_blinks', ...
-            'c25_pct_fixations', 'c50_pct_fixations', 'c75_pct_fixations', 'c100_pct_fixations', ...
-            'c25_pct_saccades', 'c50_pct_saccades', 'c75_pct_saccades', 'c100_pct_saccades', ...
-            'analysis_full', 'baseline_window');
+    catch ME
+        reason = sprintf('Prep error: %s', ME.message);
+        prep_log(prepLogFid, '[PREP] Subject %s FAILED: %s', sid, reason);
+        if ~isempty(ME.stack)
+            prep_log(prepLogFid, '  at %s (line %d)', ME.stack(1).name, ME.stack(1).line);
+        end
+        prep_log(prepLogFid, 'OUTCOME Subject %s: NOT SAVED. %s', sid, reason);
+        gcp_inclusion_table('prep', paths, sid, false, reason);
     end
 
-    clc
     if subj == length(subjects)
-        fprintf('[PREP] Subject %s (%d/%d) done. PREPROCESSING FINALIZED.\n', subjects{subj}, subj, length(subjects))
+        prep_log(prepLogFid, '[PREP] Subject %s (%d/%d) done. PREPROCESSING FINALIZED.', ...
+            sid, subj, length(subjects));
     else
-        fprintf('[PREP] Subject %s (%d/%d) done. Loading next subject...\n', subjects{subj}, subj, length(subjects))
+        prep_log(prepLogFid, '[PREP] Subject %s (%d/%d) done. Loading next subject...', ...
+            sid, subj, length(subjects));
     end
 end
+
+prep_log(prepLogFid, '==== GCP preprocessing finished %s ====', datestr(now, 'yyyymmdd_HHMMSS'));
+clear prepLogCleanup
 
 function n = n_ft_trials(data)
 if isempty(data) || ~isstruct(data) || ~isfield(data, 'trial')
@@ -336,8 +426,11 @@ for block = 1:numel(cells)
 end
 end
 
-function [d25, d50, d75, d100, k25, k50, k75, k100] = apply_fixation_mask_block(d25, d50, d75, d100, raw_occ, subj, block)
+function [d25, d50, d75, d100, k25, k50, k75, k100] = apply_fixation_mask_block(d25, d50, d75, d100, raw_occ, subj, block, logFid)
 % Among non-catch trials, drop fixation == 0; keep fixation == 1 (including replacements).
+if nargin < 8
+    logFid = -1;
+end
 behav_file = fullfile(raw_occ, subj, sprintf('%s_GCP_block%d.mat', subj, block));
 if ~isfile(behav_file)
     error('GCP_preprocessing:MissingBehav', ...
@@ -373,14 +466,20 @@ n_nc = numel(fix_nc);
 % One extra behavioural trial is the last grating, whose epoch runs past the
 % block-end trigger. Later recordings wait 3 s after that grating.
 if n_nc == n_ep + 1
-    fprintf(['[PREP] Subject %s block %d: %d epochs (61-64) vs %d non-catch trials. ' ...
-        'Dropping the last trial.\n'], subj, block, n_ep, n_nc);
+    prep_log(logFid, ['[PREP] Subject %s block %d: %d epochs (61-64) vs %d non-catch trials. ' ...
+        'Dropping the last trial.'], subj, block, n_ep, n_nc);
     fix_nc(end) = [];
     grat_nc(end) = [];
 elseif n_ep ~= n_nc
     error('GCP_preprocessing:EpochBehavMismatch', ...
         ['Subject %s block %d: %d epochs (61-64) vs %d non-catch behavioural trials. ' ...
         'Refusing silent misalignment.'], subj, block, n_ep, n_nc);
+end
+
+n_fix_drop = nnz(fix_nc ~= 1);
+if n_fix_drop > 0
+    prep_log(logFid, '[PREP] Subject %s block %d: dropped %d/%d non-catch trials for failed fixation.', ...
+        subj, block, n_fix_drop, numel(fix_nc));
 end
 
 [d25, k25] = mask_fixation_condition(d25, fix_nc, grat_nc, 1, subj, block, 61);
@@ -409,9 +508,13 @@ cfg.trials = find(keep_behav);
 data = ft_selectdata(cfg, data);
 end
 
-function [sets, keep] = reject_90uv_block(sets, n_initial, subj, block)
+function [sets, keep, discarded] = reject_90uv_block(sets, n_initial, subj, block, logFid)
 % Flag after average rereference. At least half of the post-fixation epochs
 % must remain. Otherwise the block is not used further.
+if nargin < 5
+    logFid = -1;
+end
+discarded = false;
 keep = {[], [], [], []};
 n_kept = 0;
 for i = 1:4
@@ -424,11 +527,12 @@ if n_initial == 0
     return
 end
 if n_kept < 0.5 * n_initial
-    fprintf(['[PREP] Subject %s block %d: %d of %d trials remained ' ...
-        '(under 50%%). Block not used further.\n'], ...
+    prep_log(logFid, ['[PREP] Subject %s block %d: %d of %d trials remained ' ...
+        '(under 50%%). Block not used further.'], ...
         subj, block, n_kept, n_initial);
     sets = {[], [], [], []};
     keep = {false(0, 1), false(0, 1), false(0, 1), false(0, 1)};
+    discarded = true;
     return
 end
 for i = 1:4
@@ -436,18 +540,53 @@ for i = 1:4
 end
 n_flagged = n_initial - n_kept;
 if n_flagged > 0
-    fprintf('[PREP] Subject %s block %d: dropped %d/%d initial epochs exceeding +/-90 uV.\n', ...
+    prep_log(logFid, '[PREP] Subject %s block %d: dropped %d/%d initial epochs exceeding +/-90 uV.', ...
         subj, block, n_flagged, n_initial);
 end
 end
 
-function report_block_exclusion(subjectId, nBlocksKept)
+function report_block_exclusion(subjectId, nBlocksKept, logFid, paths)
+if nargin < 3
+    logFid = -1;
+end
 if nBlocksKept >= 2
+    if nargin >= 4
+        gcp_inclusion_table('block', paths, subjectId, nBlocksKept);
+    end
     return
 end
-fprintf(['[PREP] Subject %s: %d block(s) remained. ' ...
-    'Add this ID to GCP_exclusion_participants.rtf to drop the subject later.\n'], ...
+prep_log(logFid, ['[PREP] Subject %s: %d block(s) remained. ' ...
+    'Add this ID to GCP_exclusion_participants.rtf to drop the subject later.'], ...
     subjectId, nBlocksKept);
+if nargin >= 4
+    gcp_inclusion_table('block', paths, subjectId, nBlocksKept);
+end
+end
+
+function prep_log(fid, fmt, varargin)
+% Print to command window and append to the prep log file when open.
+msg = sprintf(fmt, varargin{:});
+fprintf('%s\n', msg);
+if nargin >= 1 && ~isempty(fid) && fid > 0
+    fprintf(fid, '[%s] %s\n', datestr(now, 'yyyy-mm-dd HH:MM:SS'), msg);
+end
+end
+
+function finish_prep_log(fid, logPath, latestPath)
+if ~isempty(fid) && fid > 0
+    try
+        fclose(fid);
+    catch
+    end
+end
+if isfile(logPath)
+    try
+        copyfile(logPath, latestPath);
+    catch
+    end
+    fprintf('[PREP] Log written to %s\n', logPath);
+    fprintf('[PREP] Latest log copy: %s\n', latestPath);
+end
 end
 
 function nBlocks = count_saved_blocks(etFile)
