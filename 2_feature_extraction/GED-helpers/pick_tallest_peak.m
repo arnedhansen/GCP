@@ -1,7 +1,11 @@
-function [peak_hz, peak_power] = pick_tallest_peak(y, x, smooth_n, peak_power_halfwidth_hz)
+function [peak_hz, peak_power, all_locs, all_pks] = pick_tallest_peak(y, x, smooth_n, peak_power_halfwidth_hz)
 % Peak frequency and local mean power around the tallest spectral peak.
+% all_locs and all_pks list every maximum that passed the same criteria,
+% tallest first. The selected peak is unchanged when those outputs are ignored.
 peak_hz = NaN;
 peak_power = NaN;
+all_locs = [];
+all_pks = [];
 y = y(:)';
 x = x(:)';
 if ~isfinite(smooth_n) || smooth_n < 0
@@ -60,14 +64,15 @@ min_peak_prom_db = max(0.15, 0.25 * local_spread);
 [pks, locs] = findpeaks(y_use, x_use, ...
     'MinPeakProminence', min_peak_prom_db, ...
     'MinPeakWidth', min_peak_width_hz, ...
-    'SortStr', 'descend', ...
-    'NPeaks', 1);
+    'SortStr', 'descend');
 if isempty(pks) || isempty(locs) || ~isfinite(pks(1)) || ~isfinite(locs(1))
     return;
 end
 
-peak_hz = locs(1);
-peak_power = pks(1);
+all_locs = locs(:)';
+all_pks = pks(:)';
+peak_hz = all_locs(1);
+peak_power = all_pks(1);
 if peak_power_halfwidth_hz > 0
     band_mask = abs(x_use - peak_hz) <= peak_power_halfwidth_hz;
     band_power = y_use(band_mask);
