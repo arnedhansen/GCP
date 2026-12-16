@@ -52,10 +52,10 @@ for subj = 1:length(subjects)
     processThis = strcmp(runMode, 'all') || isempty(dir(eegFile));
     if ~processThis
         etFile = fullfile(paths.features, sid, 'gaze', 'dataET.mat');
-        prep_log(prepLogFid, '[PREP] Subject %s already has dataEEG.mat. Skipping.', sid);
+        prep_log(prepLogFid, '[PREPRO] Subject %s already has dataEEG.mat. Skipping.', sid);
         if isfile(etFile)
             nBlocksKept = count_saved_blocks(etFile);
-            prep_log(prepLogFid, '[PREP] Subject %s: %d block(s) in the saved gaze file.', ...
+            prep_log(prepLogFid, '[PREPRO] Subject %s: %d block(s) in the saved gaze file.', ...
                 sid, nBlocksKept);
             report_block_exclusion(sid, nBlocksKept, prepLogFid, paths);
         end
@@ -73,11 +73,11 @@ for subj = 1:length(subjects)
                 alleeg{block} = EEG;
                 clear EEG
                 nBlocksLoaded = nBlocksLoaded + 1;
-                prep_log(prepLogFid, '[PREP] Subject %s (%d/%d): Block %d loaded', ...
+                prep_log(prepLogFid, '[PREPRO] Subject %s (%d/%d): Block %d loaded', ...
                     sid, subj, length(subjects), block);
             catch ME
                 notes{end+1} = sprintf('block%d load failed: %s', block, ME.message); %#ok<AGROW>
-                prep_log(prepLogFid, '[PREP] ERROR loading Block %d: %s', block, ME.message);
+                prep_log(prepLogFid, '[PREPRO] ERROR loading Block %d: %s', block, ME.message);
             end
         end
         if nBlocksLoaded == 0
@@ -131,7 +131,7 @@ for subj = 1:length(subjects)
                 data_c100{block} = eeglab2fieldtrip(EEG_c100, 'raw');
             catch ME
                 notes{end+1} = sprintf('block%d segment failed: %s', block, ME.message); %#ok<AGROW>
-                prep_log(prepLogFid, '[PREP] ERROR segmenting Block %d: %s', block, ME.message);
+                prep_log(prepLogFid, '[PREPRO] ERROR segmenting Block %d: %s', block, ME.message);
                 data_c25{block} = []; data_c50{block} = [];
                 data_c75{block} = []; data_c100{block} = [];
                 continue
@@ -212,7 +212,7 @@ for subj = 1:length(subjects)
             sum(cellfun(@n_ft_trials, dataEEG_c75)), ...
             sum(cellfun(@n_ft_trials, dataEEG_c100))];
         prep_log(prepLogFid, ...
-            '[PREP] Subject %s: blocks kept %d/4; trials by condition c25=%d c50=%d c75=%d c100=%d.', ...
+            '[PREPRO] Subject %s: blocks kept %d/4; trials by condition c25=%d c50=%d c75=%d c100=%d.', ...
             sid, nBlocksKept, nTrialsByCond(1), nTrialsByCond(2), nTrialsByCond(3), nTrialsByCond(4));
         report_block_exclusion(sid, nBlocksKept, prepLogFid, paths);
 
@@ -246,7 +246,7 @@ for subj = 1:length(subjects)
             if ~isempty(notes)
                 reason = sprintf('%s Notes: %s.', reason, strjoin(notes, '; '));
             end
-            prep_log(prepLogFid, '[PREP] Subject %s: %s Skipping EEG/ET save.', sid, reason);
+            prep_log(prepLogFid, '[PREPRO] Subject %s: %s Skipping EEG/ET save.', sid, reason);
             prep_log(prepLogFid, 'OUTCOME Subject %s: NOT SAVED. %s', sid, reason);
             gcp_inclusion_table('prep', paths, sid, false, reason);
         else
@@ -353,7 +353,7 @@ for subj = 1:length(subjects)
         end
     catch ME
         reason = sprintf('Prep error: %s', ME.message);
-        prep_log(prepLogFid, '[PREP] Subject %s FAILED: %s', sid, reason);
+        prep_log(prepLogFid, '[PREPRO] Subject %s FAILED: %s', sid, reason);
         if ~isempty(ME.stack)
             prep_log(prepLogFid, '  at %s (line %d)', ME.stack(1).name, ME.stack(1).line);
         end
@@ -362,10 +362,10 @@ for subj = 1:length(subjects)
     end
 
     if subj == length(subjects)
-        prep_log(prepLogFid, '[PREP] Subject %s (%d/%d) done. PREPROCESSING FINALIZED.', ...
+        prep_log(prepLogFid, '[PREPRO] Subject %s (%d/%d) done. PREPROCESSING FINALIZED.', ...
             sid, subj, length(subjects));
     else
-        prep_log(prepLogFid, '[PREP] Subject %s (%d/%d) done. Loading next subject...', ...
+        prep_log(prepLogFid, '[PREPRO] Subject %s (%d/%d) done. Loading next subject...', ...
             sid, subj, length(subjects));
     end
 end
@@ -421,7 +421,7 @@ for block = 1:numel(cells)
         cells{block}.trialinfo = zeros(numel(cells{block}.trial), 1) + code;
     catch ME
         ME.message
-        fprintf('[PREP] ERROR adding trialinfo (%s) in Block %d!\n', tag, block)
+        fprintf('[PREPRO] ERROR adding trialinfo (%s) in Block %d!\n', tag, block)
     end
 end
 end
@@ -466,7 +466,7 @@ n_nc = numel(fix_nc);
 % One extra behavioural trial is the last grating, whose epoch runs past the
 % block-end trigger. Later recordings wait 3 s after that grating.
 if n_nc == n_ep + 1
-    prep_log(logFid, ['[PREP] Subject %s block %d: %d epochs (61-64) vs %d non-catch trials. ' ...
+    prep_log(logFid, ['[PREPRO] Subject %s block %d: %d epochs (61-64) vs %d non-catch trials. ' ...
         'Dropping the last trial.'], subj, block, n_ep, n_nc);
     fix_nc(end) = [];
     grat_nc(end) = [];
@@ -478,7 +478,7 @@ end
 
 n_fix_drop = nnz(fix_nc ~= 1);
 if n_fix_drop > 0
-    prep_log(logFid, '[PREP] Subject %s block %d: dropped %d/%d non-catch trials for failed fixation.', ...
+    prep_log(logFid, '[PREPRO] Subject %s block %d: dropped %d/%d non-catch trials for failed fixation.', ...
         subj, block, n_fix_drop, numel(fix_nc));
 end
 
@@ -527,7 +527,7 @@ if n_initial == 0
     return
 end
 if n_kept < 0.5 * n_initial
-    prep_log(logFid, ['[PREP] Subject %s block %d: %d of %d trials remained ' ...
+    prep_log(logFid, ['[PREPRO] Subject %s block %d: %d of %d trials remained ' ...
         '(under 50%%). Block not used further.'], ...
         subj, block, n_kept, n_initial);
     sets = {[], [], [], []};
@@ -540,7 +540,7 @@ for i = 1:4
 end
 n_flagged = n_initial - n_kept;
 if n_flagged > 0
-    prep_log(logFid, '[PREP] Subject %s block %d: dropped %d/%d initial epochs exceeding +/-90 uV.', ...
+    prep_log(logFid, '[PREPRO] Subject %s block %d: dropped %d/%d initial epochs exceeding +/-90 uV.', ...
         subj, block, n_flagged, n_initial);
 end
 end
@@ -555,7 +555,7 @@ if nBlocksKept >= 2
     end
     return
 end
-prep_log(logFid, ['[PREP] Subject %s: %d block(s) remained. ' ...
+prep_log(logFid, ['[PREPRO] Subject %s: %d block(s) remained. ' ...
     'Add this ID to GCP_exclusion_participants.rtf to drop the subject later.'], ...
     subjectId, nBlocksKept);
 if nargin >= 4
@@ -584,8 +584,8 @@ if isfile(logPath)
         copyfile(logPath, latestPath);
     catch
     end
-    fprintf('[PREP] Log written to %s\n', logPath);
-    fprintf('[PREP] Latest log copy: %s\n', latestPath);
+    fprintf('[PREPRO] Log written to %s\n', logPath);
+    fprintf('[PREPRO] Latest log copy: %s\n', latestPath);
 end
 end
 
