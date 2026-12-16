@@ -24,7 +24,6 @@ startup
 [subjects, paths, colors, ~] = setup('GCP');
 subjects = gcp_subject_inclusion(subjects, paths);
 addpath('/Volumes/g_psyplafor_methlab$/Students/Arne/toolboxes/shadedErrorBar');
-addpath('/Users/Arne/Documents/GitHub/GCP/2_feature_extraction/GED-helpers');
 nSubj = numel(subjects);
 nCond = 4;
 condPct = [25 50 75 100];
@@ -656,4 +655,142 @@ for iAx = 1:numel(axs)
 end
 set(fig, 'PaperPositionMode', 'auto');
 print(fig, outPath, '-dpng', '-r600');
+end
+
+%% Local GED helpers
+% Functions this script used to load from the feature extraction helper folder.
+
+function freq = ged_powcurve_to_freq_ft(pow_vec, scan_freqs, data_recording)
+% Wrap a GED power curve as a one-channel FieldTrip freq structure.
+% Does not set topolabel (FieldTrip would treat the struct as a component).
+freq = struct();
+freq.label = {'GED'};
+freq.freq = scan_freqs(:)';
+freq.dimord = 'chan_freq';
+nf = numel(scan_freqs);
+if isempty(scan_freqs)
+    freq.powspctrm = nan(1, 0);
+    return;
+end
+if isempty(pow_vec) || ~isnumeric(pow_vec) || numel(pow_vec) ~= nf
+    freq.powspctrm = nan(1, nf);
+else
+    freq.powspctrm = reshape(double(pow_vec(:)).', 1, nf);
+end
+if nargin >= 3 && isstruct(data_recording)
+    if isfield(data_recording, 'elec')
+        el = data_recording.elec;
+        if isstruct(el) && isfield(el, 'label') && ~isempty(el.label)
+            freq.elec = el;
+        end
+    end
+    if isfield(data_recording, 'grad')
+        g = data_recording.grad;
+        if isstruct(g) && isfield(g, 'label') && ~isempty(g.label)
+            freq.grad = g;
+        end
+    end
+end
+end
+
+function avg_curve = compute_condition_average_powratio_ft(pr_mat, scan_freqs)
+% Robust mean power-ratio spectrum across trials for one condition.
+avg_curve = nan(1, numel(scan_freqs));
+if isempty(pr_mat) || isempty(scan_freqs)
+    return;
+end
+if size(pr_mat, 2) ~= numel(scan_freqs)
+    return;
+end
+valid_trials = any(isfinite(pr_mat), 2);
+if ~any(valid_trials)
+    return;
+end
+avg_curve = mean(pr_mat(valid_trials, :), 1, 'omitnan');
+end
+
+function [peak_hz, peak_power, all_locs, all_pks] = pick_tallest_peak(y, x, smooth_n, peak_power_halfwidth_hz)
+% Peak frequency and local mean power around the tallest spectral peak.
+% all_locs and all_pks list every maximum that passed the same criteria,
+% tallest first. The selected peak is unchanged when those outputs are ignored.
+peak_hz = NaN;
+peak_power = NaN;
+all_locs = [];
+all_pks = [];
+y = y(:)';
+x = x(:)';
+if ~isfinite(smooth_n) || smooth_n < 0
+    smooth_n = 0;
+end
+if ~isfinite(peak_power_halfwidth_hz) || peak_power_halfwidth_hz < 0
+    peak_power_halfwidth_hz = 0;
+end
+if isempty(y) || numel(y) ~= numel(x)
+    return;
+end
+% smooth_n <= 1 leaves the spectrum unchanged (used for confirmatory
+% condition-averaged peaks); larger windows smooth trial-level scans.
+if smooth_n > 1
+    y = movmean(y, max(1, round(smooth_n)), 'omitnan');
+end
+core_mask = x >= 30 & x <= 90 & isfinite(y) & isfinite(x);
+if any(core_mask)
+    x_use = x(core_mask);
+    y_use = y(core_mask);
+else
+    valid = isfinite(y) & isfinite(x);
+    if ~any(valid)
+        return;
+    end
+    x_use = x(valid);
+    y_use = y(valid);
+end
+if numel(x_use) < 3
+    return;
+end
+
+% Use local maxima only; if none pass criteria, keep NaN.
+dx = diff(x_use);
+dx = dx(isfinite(dx) & dx > 0);
+if isempty(dx)
+    return;
+end
+freq_step = median(dx);
+if ~isfinite(freq_step) || freq_step <= 0
+    return;
+end
+min_peak_width_hz = max(2 * freq_step, 2.0);
+local_spread = iqr(y_use);
+if ~isfinite(local_spread) || local_spread <= 0
+    local_spread = std(y_use, 'omitnan');
+end
+if ~isfinite(local_spread) || local_spread <= 0
+    local_spread = max(abs(y_use), [], 'omitnan');
+end
+if ~isfinite(local_spread) || local_spread <= 0
+    local_spread = 1;
+end
+min_peak_prom_db = max(0.15, 0.25 * local_spread);
+
+[pks, locs] = findpeaks(y_use, x_use, ...
+    'MinPeakProminence', min_peak_prom_db, ...
+    'MinPeakWidth', min_peak_width_hz, ...
+    'SortStr', 'descend');
+if isempty(pks) || isempty(locs) || ~isfinite(pks(1)) || ~isfinite(locs(1))
+    return;
+end
+
+all_locs = locs(:)';
+all_pks = pks(:)';
+peak_hz = all_locs(1);
+peak_power = all_pks(1);
+if peak_power_halfwidth_hz > 0
+    band_mask = abs(x_use - peak_hz) <= peak_power_halfwidth_hz;
+    band_power = y_use(band_mask);
+    band_power = band_power(isfinite(band_power));
+    if ~isempty(band_power)
+        peak_power = mean(band_power);
+    end
+end
+
 end
