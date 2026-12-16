@@ -1,5 +1,5 @@
 # %% GCP Gamma–Gaze Contrast Scatter
-# Subject-level scatter of change (100% − 25% contrast) in gamma metrics vs.
+# Subject-level scatter of change (50% − 25% contrast) in gamma metrics vs.
 # oculomotor metrics from GCP_merged_data.csv (one row per subject x condition).
 # Grey shading marks the hypothesis-consistent quadrant:
 #   gamma frequency/power increase with contrast (Δ > 0 on x)
@@ -28,7 +28,7 @@ from functions.stats_helpers import iqr_outlier_filter
 from GCP_stats_lmm import CONDITION_ORDER, load_merged_subject_data
 
 LOW_CONTRAST = "25%"
-HIGH_CONTRAST = "100%"
+HIGH_CONTRAST = "50%"
 
 FIGURE_SAVE_DPI = 600
 HYPOTHESIS_FACE_COLOR = (0.5, 0.5, 0.5)
@@ -44,48 +44,48 @@ PANELS = [
     {
         "x": "GammaFrequency",
         "y": "MSRate_bl",
-        "xlab": r"$\Delta$ Peak Gamma Frequency [Hz] (100% $-$ 25%)",
-        "ylab": r"$\Delta$ Microsaccade Rate [%] (100% $-$ 25%)",
+        "xlab": r"$\Delta$ Peak Gamma Frequency [Hz] (50% $-$ 25%)",
+        "ylab": r"$\Delta$ Microsaccade Rate [%] (50% $-$ 25%)",
         "hypothesis": "x_pos_y_neg",
         "title": "Gamma Frequency vs. Microsaccades",
     },
     {
         "x": "GammaPower",
         "y": "MSRate_bl",
-        "xlab": r"$\Delta$ Peak Gamma Power [dB] (100% $-$ 25%)",
-        "ylab": r"$\Delta$ Microsaccade Rate [%] (100% $-$ 25%)",
+        "xlab": r"$\Delta$ Peak Gamma Power [dB] (50% $-$ 25%)",
+        "ylab": r"$\Delta$ Microsaccade Rate [%] (50% $-$ 25%)",
         "hypothesis": "x_pos_y_neg",
         "title": "Gamma Power vs. Microsaccades",
     },
     {
         "x": "GammaFrequency",
         "y": "BCEA_bl",
-        "xlab": r"$\Delta$ Peak Gamma Frequency [Hz] (100% $-$ 25%)",
-        "ylab": r"$\Delta$ BCEA [%] (100% $-$ 25%)",
+        "xlab": r"$\Delta$ Peak Gamma Frequency [Hz] (50% $-$ 25%)",
+        "ylab": r"$\Delta$ BCEA [%] (50% $-$ 25%)",
         "hypothesis": "x_pos_y_pos",
         "title": "Gamma Frequency vs. BCEA",
     },
     {
         "x": "GammaPower",
         "y": "BCEA_bl",
-        "xlab": r"$\Delta$ Peak Gamma Power [dB] (100% $-$ 25%)",
-        "ylab": r"$\Delta$ BCEA [%] (100% $-$ 25%)",
+        "xlab": r"$\Delta$ Peak Gamma Power [dB] (50% $-$ 25%)",
+        "ylab": r"$\Delta$ BCEA [%] (50% $-$ 25%)",
         "hypothesis": "x_pos_y_pos",
         "title": "Gamma Power vs. BCEA",
     },
     {
         "x": "GammaFrequency",
         "y": "Vel2D_bl",
-        "xlab": r"$\Delta$ Peak Gamma Frequency [Hz] (100% $-$ 25%)",
-        "ylab": r"$\Delta$ Eye Velocity [%] (100% $-$ 25%)",
+        "xlab": r"$\Delta$ Peak Gamma Frequency [Hz] (50% $-$ 25%)",
+        "ylab": r"$\Delta$ Eye Velocity [%] (50% $-$ 25%)",
         "hypothesis": "x_pos_y_pos",
         "title": "Gamma Frequency vs. Eye Velocity",
     },
     {
         "x": "GammaPower",
         "y": "Vel2D_bl",
-        "xlab": r"$\Delta$ Peak Gamma Power [dB] (100% $-$ 25%)",
-        "ylab": r"$\Delta$ Eye Velocity [%] (100% $-$ 25%)",
+        "xlab": r"$\Delta$ Peak Gamma Power [dB] (50% $-$ 25%)",
+        "ylab": r"$\Delta$ Eye Velocity [%] (50% $-$ 25%)",
         "hypothesis": "x_pos_y_pos",
         "title": "Gamma Power vs. Eye Velocity",
     },
@@ -235,7 +235,7 @@ def plot_gamma_gaze_scatter(delta: pd.DataFrame, output_dir: str) -> str:
         ax.set_title(panel["title"])
 
     fig.suptitle(
-        "Contrast Related Change in Gamma and Oculomotor Metrics (100% - 25%)",
+        "Contrast Related Change in Gamma and Oculomotor Metrics (50% - 25%)",
         fontsize=16,
         y=0.98,
     )
@@ -279,7 +279,7 @@ def main() -> None:
 
     delta = _contrast_delta(means, variables)
     if delta.empty:
-        raise RuntimeError("No subjects with complete 25% and 100% means for all variables.")
+        raise RuntimeError("No subjects with complete 25% and 50% means for all variables.")
 
     print(f"Subjects with complete deltas: N = {len(delta)}")
     for panel in PANELS:
