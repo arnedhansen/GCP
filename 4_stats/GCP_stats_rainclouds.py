@@ -45,6 +45,8 @@ PAL = ["#FFE680", "#E69966", "#E66666", "#000000"]
 FIGURE_SAVE_DPI = 600
 YLABEL_GRID_X = -0.15
 YLIM_PAD_FRAC = 0.06
+OUTLIER_IQR_K = 1.5
+DOT_ALPHA = 0.70
 # Primary test is the continuous slope (console); figure shows FDR pairwise asterisks.
 SHOW_SLOPE_ANNOTATION = False
 
@@ -79,6 +81,20 @@ def data_ylim(yvals: np.ndarray, pad_frac: float = YLIM_PAD_FRAC) -> tuple[float
         yr = max(abs(ymax), abs(ymin), 1.0) * 0.1
     pad = yr * pad_frac
     return ymin - pad, ymax + pad
+
+
+def tukey_inliers(yvals: np.ndarray, k: float = OUTLIER_IQR_K) -> np.ndarray:
+    """Keep points inside Tukey fences. Figure only; stats use the full sample."""
+    y = np.asarray(yvals, dtype=float)
+    y = y[np.isfinite(y)]
+    if y.size < 4 or np.nanstd(y) == 0:
+        return y
+    q1, q3 = np.nanpercentile(y, [25, 75])
+    iqr = float(q3 - q1)
+    if not np.isfinite(iqr) or iqr == 0:
+        return y
+    lo, hi = q1 - k * iqr, q3 + k * iqr
+    return y[(y >= lo) & (y <= hi)]
 
 
 def format_slope_annotation(stats: dict) -> str:
@@ -129,13 +145,8 @@ def plot_raincloud(
     ax.set_facecolor("white")
 
     viol_alpha = 0.60
-    n_per_cond = [
-        int(dvar.loc[dvar["Condition"] == c, var].notna().sum())
-        for c in CONDITION_ORDER
-    ]
-    few_points = bool(n_per_cond) and max(n_per_cond) <= 20
-    dot_alpha = 0.85 if few_points else 0.18
-    dot_size = 70 if few_points else 24
+    dot_alpha = DOT_ALPHA
+    dot_size = 32
     box_width = 0.20
     cloud_offset = -0.20
     max_violsw = 0.40
@@ -144,32 +155,39 @@ def plot_raincloud(
     xpos = {c: i for i, c in enumerate(CONDITION_ORDER)}
     rng = np.random.default_rng(12345)
 
-    yvals_all = dvar[var].dropna().to_numpy()
+    # Figure-only Tukey filtering per condition.
+    plot_vals = {
+        c: tukey_inliers(dvar.loc[dvar["Condition"] == c, var].to_numpy(dtype=float))
+        for c in CONDITION_ORDER
+    }
+    yvals_all = np.concatenate([v for v in plot_vals.values() if v.size])
     ymin_plot, ymax_plot = data_ylim(yvals_all)
     kde_ymin, kde_ymax = ymin_plot, ymax_plot
 
     for cond_lab in CONDITION_ORDER:
-        yvals = dvar.loc[dvar["Condition"] == cond_lab, var].dropna().to_numpy()
+        yvals = plot_vals[cond_lab]
         if yvals.size == 0:
             continue
 
-        kde = gaussian_kde(yvals, bw_method=bw_method)
-        y_grid = np.linspace(kde_ymin, kde_ymax, 400)
-        dens = kde(y_grid)
-        scale = (max_violsw / np.nanmax(dens)) if np.nanmax(dens) > 0 else 0.0
+        if yvals.size >= 2 and np.nanstd(yvals) > 0:
+            kde = gaussian_kde(yvals, bw_method=bw_method)
+            y_grid = np.linspace(kde_ymin, kde_ymax, 400)
+            dens = kde(y_grid)
+            dens[(y_grid < np.nanmin(yvals)) | (y_grid > np.nanmax(yvals))] = 0.0
+            scale = (max_violsw / np.nanmax(dens)) if np.nanmax(dens) > 0 else 0.0
 
-        x_left = xpos[cond_lab] + cloud_offset - dens * scale
-        x_right = np.full_like(y_grid, xpos[cond_lab] + cloud_offset)
-        poly_x = np.concatenate([x_right, x_left[::-1]])
-        poly_y = np.concatenate([y_grid, y_grid[::-1]])
-        ax.fill(
-            poly_x,
-            poly_y,
-            facecolor=pal_dict[cond_lab],
-            edgecolor="none",
-            alpha=viol_alpha,
-            clip_on=True,
-        )
+            x_left = xpos[cond_lab] + cloud_offset - dens * scale
+            x_right = np.full_like(y_grid, xpos[cond_lab] + cloud_offset)
+            poly_x = np.concatenate([x_right, x_left[::-1]])
+            poly_y = np.concatenate([y_grid, y_grid[::-1]])
+            ax.fill(
+                poly_x,
+                poly_y,
+                facecolor=pal_dict[cond_lab],
+                edgecolor="none",
+                alpha=viol_alpha,
+                clip_on=True,
+            )
 
         x_jit = xpos[cond_lab] + rng.uniform(-box_width / 2, box_width / 2, size=yvals.size)
         ax.scatter(
@@ -189,7 +207,7 @@ def plot_raincloud(
             vert=True,
             patch_artist=True,
             showfliers=False,
-            whis=(5, 95),
+            whis=(0, 100),
             medianprops=dict(color="black", linewidth=1.5),
             boxprops=dict(linewidth=1.0, edgecolor="black"),
             whiskerprops=dict(linewidth=1.0, color="black"),

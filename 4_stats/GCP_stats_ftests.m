@@ -152,7 +152,7 @@ end
 xlabel(tl, 'Time [s]', 'FontSize', fontSize);
 
 outFig = fullfile(outDir, 'GCP_stats_gaze_ftests.png');
-exportgraphics(gcf, outFig, 'Resolution', 600, 'BackgroundColor', 'white');
+pause(0.05); exportgraphics(gcf, outFig, 'Resolution', 600, 'BackgroundColor', 'white');
 fprintf('[STATS FTEST] Saved %s\n', outFig);
 
 %% Print cluster summary

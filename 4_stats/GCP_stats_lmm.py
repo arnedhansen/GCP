@@ -12,6 +12,7 @@
 #   .../data/stats/GCP_mixedlm_slope.csv
 #   .../data/stats/GCP_pairwise_mixedlm.csv
 #   .../data/stats/GCP_mixedlm_fixed_<sname>.csv
+#   .../data/stats/GCP_mixedlm_power_quadratic.csv
 #   .../data/stats/GCP_mixedlm_h7.csv
 
 # %% Imports
@@ -212,6 +213,79 @@ def slope_to_fixed_df(slope: dict) -> pd.DataFrame:
     )
 
 
+def fit_power_quadratic(dat: pd.DataFrame) -> dict | None:
+    """
+    Follow-up model for Power:
+    value ~ contrast_num_c + contrast_num_c2, where contrast_num_c2 is squared.
+    Preferred RE: random intercept + random slope for contrast; fall back to
+    random intercept only.
+    """
+    var = "Power"
+    d = subject_condition_frame(dat, var)
+    if d["ID"].nunique() < 2 or d["contrast_num_c"].nunique() < 3:
+        return None
+    d = d.copy()
+    d["contrast_num_c2"] = d["contrast_num_c"] ** 2
+
+    formula = "value ~ contrast_num_c + contrast_num_c2"
+    fit_kwargs = dict(reml=False, method="lbfgs")
+
+    def _fit(re_formula: str):
+        model = smf.mixedlm(
+            formula,
+            data=d,
+            groups=d["ID"],
+            re_formula=re_formula,
+        )
+        return model.fit(**fit_kwargs)
+
+    res = None
+    used_re = "(1 + contrast_num_c | ID)"
+    model_label = "Power ~ contrast_num_c + contrast_num_c2 + (1 + contrast_num_c | ID)"
+    try:
+        res = _fit("~contrast_num_c")
+        if bool(getattr(res, "converged", True)) is False:
+            raise RuntimeError("random-slope fit did not converge")
+    except Exception:
+        used_re = "(1 | ID)"
+        model_label = "Power ~ contrast_num_c + contrast_num_c2 + (1 | ID)"
+        try:
+            res = _fit("1")
+        except Exception as exc:
+            print(f"WARNING: quadratic model failed for Power: {exc}")
+            return None
+
+    term = "contrast_num_c2"
+    if term not in res.params.index:
+        print("WARNING: contrast_num_c2 missing from quadratic fit for Power")
+        return None
+
+    beta = float(res.params[term])
+    se = float(res.bse[term]) if term in res.bse.index else np.nan
+    if np.isfinite(se) and se > 0:
+        z = beta / se
+        p = float(2.0 * (1.0 - norm.cdf(abs(z))))
+        ci_lo = beta - 1.96 * se
+        ci_hi = beta + 1.96 * se
+    else:
+        z = p = ci_lo = ci_hi = np.nan
+
+    return {
+        "Variable": var,
+        "ModelLabel": model_label,
+        "Term": term,
+        "beta": beta,
+        "SE": se,
+        "stat": z,
+        "p": p,
+        "CI_low": ci_lo,
+        "CI_high": ci_hi,
+        "N_obs": int(len(d)),
+        "N_subjects": int(d["ID"].nunique()),
+        "RE": used_re,
+    }
+
+
 def fit_pairwise_fdr(dat: pd.DataFrame, var: str) -> pd.DataFrame | None:
     """Categorical MixedLM + all pairwise contrasts, FDR-BH within DV."""
     d = subject_condition_frame(dat, var)
@@ -399,6 +473,16 @@ def print_pairwise_rows(pw: pd.DataFrame) -> None:
         )
 
 
+def print_quadratic_row(row: dict) -> None:
+    p = row["p"]
+    p_txt = "NA" if not np.isfinite(p) else f"{p:.4g}"
+    print(
+        f"  quadratic {row['RE']}: β={row['beta']:.4g}, SE={row['SE']:.4g}, "
+        f"95% CI [{row['CI_low']:.4g}, {row['CI_high']:.4g}], "
+        f"p={p_txt}, n_subj={row['N_subjects']}, n_obs={row['N_obs']}"
+    )
+
+
 def main() -> None:
     base_dir = "/Volumes/g_psyplafor_methlab$/Students/Arne/GCP"
     features_dir = os.path.join(base_dir, "data", "features")
@@ -451,6 +535,34 @@ def main() -> None:
         pw_path = os.path.join(stats_dir, "GCP_pairwise_mixedlm.csv")
         pd.concat(pairwise_rows, ignore_index=True).to_csv(pw_path, index=False)
         print(f"Saved pooled pairwise table -> {pw_path}")
+
+    print("\nPower quadratic test (value ~ contrast_num_c + contrast_num_c2)")
+    power_quad = fit_power_quadratic(dat)
+    if power_quad is None:
+        print("  quadratic: unavailable")
+    else:
+        print_quadratic_row(power_quad)
+        quad_df = pd.DataFrame(
+            [
+                {
+                    "DV": power_quad["Variable"],
+                    "ModelLabel": power_quad["ModelLabel"],
+                    "Term": power_quad["Term"],
+                    "beta": power_quad["beta"],
+                    "SE": power_quad["SE"],
+                    "stat": power_quad["stat"],
+                    "p": power_quad["p"],
+                    "CI_low": power_quad["CI_low"],
+                    "CI_high": power_quad["CI_high"],
+                    "N_obs": power_quad["N_obs"],
+                    "N_subjects": power_quad["N_subjects"],
+                    "RE": power_quad["RE"],
+                }
+            ]
+        )
+        quad_path = os.path.join(stats_dir, "GCP_mixedlm_power_quadratic.csv")
+        quad_df.to_csv(quad_path, index=False)
+        print(f"Saved power quadratic table -> {quad_path}")
 
     print("\nH7 (gamma ~ gaze_c * contrast_num_c; confirmatory = gaze_c)")
     h7_rows: list[dict] = []

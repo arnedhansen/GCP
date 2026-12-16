@@ -21,7 +21,7 @@ set(0, 'DefaultFigureVisible', 'off');
 [subjects, paths, colors, ~] = setup('GCP', 0);
 subjects = gcp_subject_inclusion(subjects, paths);
 nSubj = numel(subjects);
-fprintf('[STATS BOX] Included GED cohort: N = %d (%s)\n', nSubj, strjoin(subjects, ', '));
+fprintf('[STATS BOX] N = %d Subjects (%s)\n', nSubj, strjoin(subjects, ', '));
 
 nCond = 4;
 xtickLabs = {'25%', '50%', '75%', '100%'};
@@ -68,8 +68,8 @@ end
 
 %% Specs: {varName, windowsStruct, yLabel, drawZero}
 plotSpecs = {
-    'Frequency',    gamma.Frequency,    'Frequency [Hz]',         false
-    'Power',        gamma.Power,        'Power [dB]',             true
+    'Frequency',    gamma.Frequency,     'Frequency [Hz]',         false
+    'Power',        gamma.Power,         'Power [dB]',             true
     'MSRate',       gaze.MSRate,         'Microsaccade Rate [Hz]', false
     'MSRate_bl',    gaze.MSRate_bl,      'Microsaccade Rate [%]', true
     'BCEA_bl',      gaze.BCEA_bl,        'BCEA [%]',              true
@@ -83,7 +83,7 @@ plotSpecs = {
 subjIDs = str2double(string(subjects(:)));
 
 %% Plot
-for iMetric = 1:size(plotSpecs, 1)
+for iMetric = 1%:size(plotSpecs, 1)
     varName = plotSpecs{iMetric, 1};
     winMats = plotSpecs{iMetric, 2};
     ylabStr = plotSpecs{iMetric, 3};
